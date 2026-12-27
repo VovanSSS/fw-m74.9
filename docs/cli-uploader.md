@@ -678,7 +678,7 @@ UDS block address does not identify the exact CAN frame rejected by an adapter.
 ## USD RAM-option maintenance
 
 The console's **USD maintenance** action and the CLI's `--inspect-usd`,
-`--patch-usd` and `--verify-usd-patch` commands provide separate I862 option
+`--patch-usd` and `--verify-usd-patch` commands provide separate I835 and I862 option
 inspection, explicit apply and verification. Apply requires a complete saved
 inspection and `--confirm-usd-erase`; `--dry-run` validates inputs offline.
 This operation is not performed by normal firmware upload. See the

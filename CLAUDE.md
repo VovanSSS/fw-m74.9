@@ -400,3 +400,10 @@ INI; a newly generated INI also has a newly generated firmware signature.
   as a fresh output directory. For USD inspection, select an existing parent
   and derive a new child; keep CLI creation exclusive. A bare path in an
   IOException may be FileAlreadyExistsException, not an ECU/transport error.
+
+- I835GC02_w2349b1 / 8450111647 has I832 loader E3186D26 and OEM static RAM
+  end 20019E00. Keep the USD snapshot above that boundary and below the
+  reader's 2001B0xx references. Its inverse can share the tail of the reader
+  upload window because only the original and report survive helper upload.
+  I835 maintenance preserves inactive FAP 5AA5 and skips EOPB0 after erase.
+  Programming FF would produce 00FF again. See docs/usd-patcher.md.

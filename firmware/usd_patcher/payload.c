@@ -75,7 +75,6 @@ uint32_t payload_main(uint32_t apply) {
     R->magic = REPORT_MAGIC;
     R->version = 1;
     R->stage = PREFLIGHT;
-    R->target_option = TARGET_OPTION;
     for (unsigned i = 0; i < 64; ++i) W(VECTOR_ADDR + i * 4) = (uintptr_t)fault_entry;
     W(VECTOR_ADDR) = 0x2001e400u;
     W(0xe000ed08u) = VECTOR_ADDR;
@@ -86,19 +85,25 @@ uint32_t payload_main(uint32_t apply) {
     /* Boot-domain identity also rejects unreadable all-FF protected/debug data. */
     R->boot_crc = crc_bytes(0xffffffffu, 0x08000000u, 0x1000);
     R->boot_crc = crc_bytes(R->boot_crc, 0x08201000u, 0x2cffc);
-    if (R->boot_crc != SUPPORTED_BOOT_CRC || W(0x0822dffcu) != R->boot_crc)
-        return complete(WRONG_BOOT);
-    /* The scratch layout is qualified for the exact I862 OEM application only. */
+    if ((R->boot_crc != I865_BOOT_CRC && R->boot_crc != I832_BOOT_CRC) ||
+        W(0x0822dffcu) != R->boot_crc) return complete(WRONG_BOOT);
+
+    /* Each loader is qualified with just one application, RAM boundary and FAP state. */
+    const int i835 = R->boot_crc == I832_BOOT_CRC;
+    const uint16_t target = i835 ? 0xffffu : 0x05fau;
+    R->target_option = target;
     R->application_crc = crc_bytes(0xffffffffu, 0x08001000u, 0x5f000);
     R->application_crc = crc_bytes(R->application_crc, 0x08080000u, 0x7fffc);
-    if (R->application_crc != SUPPORTED_APP_CRC || W(0x080ffffcu) != R->application_crc ||
-        W(0x0808005cu) != 0x20019320u) return complete(WRONG_APPLICATION);
-    if ((W(FLASH + 0x1cu) & 3u) != 2u || H(USD_BASE) != 0xffffu ||
+    if (R->application_crc != (i835 ? 0x72ba8571u : 0xb167c266u) ||
+        W(0x080ffffcu) != R->application_crc ||
+        W(0x0808005cu) != (i835 ? 0x20019e00u : 0x20019320u)) return complete(WRONG_APPLICATION);
+    if ((W(FLASH + 0x1cu) & 3u) != (i835 ? 0u : 2u) ||
+        H(USD_BASE) != (i835 ? 0x5aa5u : 0xffffu) ||
         (W(0xe000edf0u) & 1u)) return complete(PROTECTION);
     if (W(FLASH + 0xccu) & 8u) return complete(SLIB);
     if ((W(STS) | W(FLASH + 0x4cu)) & 1u) return complete(BUSY);
     R->old_option = H(USD_BASE + 0x10);
-    if (R->old_option != 0x00ffu && R->old_option != TARGET_OPTION)
+    if (R->old_option != 0x00ffu && R->old_option != target)
         return complete(BAD_OPTION);
 
     for (unsigned i = 0; i < USD_BYTES / 2; ++i) {
@@ -118,10 +123,10 @@ uint32_t payload_main(uint32_t apply) {
 
     volatile const struct command *c = (volatile const struct command *)COMMAND_ADDR;
     if (c->magic != COMMAND_MAGIC || c->version != 1 || c->old_option != R->old_option ||
-        c->snapshot_crc != R->snapshot_crc || c->target_option != TARGET_OPTION ||
+        c->snapshot_crc != R->snapshot_crc || c->target_option != target ||
         c->arm != ARM_VALUE || c->arm_inverse != (uint32_t)~ARM_VALUE ||
         c->crc != crc_bytes(0xffffffffu, COMMAND_ADDR, 28)) return complete(BAD_COMMAND);
-    if (R->old_option == TARGET_OPTION) return complete(ALREADY_SET);
+    if (R->old_option == target) return complete(ALREADY_SET);
     if (!snapshot_intact() || crc_bytes(0xffffffffu, USD_BASE, USD_BYTES) != R->snapshot_crc)
         return complete(SNAPSHOT_CHANGED);
 
@@ -161,14 +166,19 @@ uint32_t payload_main(uint32_t apply) {
         feed();
     }
     R->stage = RESTORING;
-    /* FAP (offset 0) is never programmed. Erased FFFF remains protected. */
-    for (unsigned i = 1; i < USD_BYTES / 2; ++i) {
+    /* Restore FAP first only on an already unprotected I835. Never write A5
+     * on a protected MCU, where removing protection would erase main flash. */
+    if (i835 && ((W(FLASH + 0x1cu) & 3u) || BACKUP[0] != 0x5aa5u)) {
+        W(CTRL) = 0x80u;
+        park(PROTECTION);
+    }
+    for (unsigned i = i835 ? 0 : 1; i < USD_BYTES / 2; ++i) {
         R->index = i * 2;
         if ((uint16_t)(BACKUP[i] ^ INVERSE[i]) != 0xffffu) {
             W(CTRL) = 0x80u;
             park(SNAPSHOT_CHANGED);
         }
-        uint16_t desired = (i == 8) ? TARGET_OPTION : BACKUP[i];
+        uint16_t desired = (i == 8) ? target : BACKUP[i];
         int raw = reserved(i * 2);
         if (raw) {
             /* Some reserved fields may remain unchanged by erase. */
@@ -191,7 +201,7 @@ uint32_t payload_main(uint32_t apply) {
     if (!snapshot_intact()) park(SNAPSHOT_CHANGED);
     for (unsigned i = 0; i < USD_BYTES / 2; ++i) {
         R->index = i * 2;
-        uint16_t desired = (i == 8) ? TARGET_OPTION : BACKUP[i];
+        uint16_t desired = (i == 8) ? target : BACKUP[i];
         if (H(USD_BASE + i * 2) != desired) ++R->failures;
         feed();
     }

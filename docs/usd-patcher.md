@@ -1,13 +1,31 @@
 # USD RAM-option maintenance
 
-The M74.9 console and CLI include an explicit option-maintenance workflow for
-I862BA02 with application CRC B167C266 and loader CRC D7B6B894. It changes
-EOPB0=00FF to 05FA, selecting 384 KiB SRAM, while preserving flash protection
-and the other 4094 raw USD bytes. It is not part of normal firmware upload.
+The M74.9 console and CLI support these exact OEM applications on MCU
+70084540. Maintenance changes only EOPB0 and preserves all other 4094 USD
+bytes, including flash access protection (FAP). Normal upload never erases USD.
 
-**Live erase/restore passed on one protected I862 unit on 2026-11-09.** Applying erases the entire
-USD area and restores it from RAM. Stable power is essential: losing power or
-an external watchdog reset during the transaction can leave incomplete options.
+| OEM software | Loader / CRC | Application CRC | Required FAP | EOPB0 |
+| --- | --- | --- | --- | --- |
+| I835GC02_w2349b1 (part 8450111647) | I832 / E3186D26 | 72BA8571 | 5AA5 (unprotected) | 00FF -> FFFF |
+| I862BA02_w2309v4 | I865 / D7B6B894 | B167C266 | FFFF (protected) | 00FF -> 05FA |
+
+**I835 has offline validation only.** FFFF leaves the RAM option erased.
+After verification, run `--check-target` before upload. The first boot of
+compatible rusEFI firmware programs the erased option to 05FA (384 KiB).
+On I862, maintenance sets 05FA directly. An earlier payload passed live
+erase/restore on one protected I862 unit on 2026-11-09.
+
+The CLI checks F189 and, on I835, part number F192 before RAM upload. Apply
+requires a matching inspection. A raw backup from
+[issue 10938](https://github.com/rusefi/rusefi/issues/10938) cannot replace
+a new inspection of the connected ECU. Check the target EOPB0 in the dry run
+or console confirmation. An option already at its target needs no erase.
+
+**Keep power connected.** Applying erases the entire
+USD area and restores it from RAM. Power loss or an external watchdog reset
+during the transaction can leave incomplete options. On I835, an interruption
+before FAP restoration can leave protection enabled. Clearing active protection
+can erase main flash. See the [AT32 reference manual, section 5.4.1](https://www.arterychip.com/download/RM/RM_AT32F435_437_EN_V2.06.pdf#page=109).
 There is no automatic rollback or recovery replay. Only the independent
 watchdog is serviced by the payload.
 

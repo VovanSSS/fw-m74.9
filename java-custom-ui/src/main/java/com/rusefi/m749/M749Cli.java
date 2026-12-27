@@ -278,7 +278,7 @@ public final class M749Cli {
         out.accept("                  [--pair-file ECU.pair | --immo-backup PAIRED_FULLFLASH.bin]");
         out.accept("       m749-cli --read-usd [OUTPUT.bin] [connection options] [--resume] [--helper-running] [--reset-after]");
         out.accept("       --read-flash accepts --with-usd to save OUTPUT.bin.usd.bin through the RAM helper");
-        out.accept("       m749-cli --inspect-usd NEW_DIRECTORY [connection options]   inspect/save options for I862 maintenance");
+        out.accept("       m749-cli --inspect-usd NEW_DIRECTORY [connection options]   inspect/save options for I835/I862 maintenance");
         out.accept("       m749-cli --patch-usd INSPECTION_DIRECTORY --dry-run | --confirm-usd-erase [connection options]");
         out.accept("       m749-cli --verify-usd-patch INSPECTION_DIRECTORY [connection options]; add --help for details");
         out.accept("       m749-cli --read-byte 0xADDRESS --channel PCAN_USBBUS1");

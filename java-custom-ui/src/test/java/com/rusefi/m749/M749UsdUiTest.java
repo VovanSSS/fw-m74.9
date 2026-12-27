@@ -27,7 +27,7 @@ class M749UsdUiTest {
         assertEquals(0, M749UsdPatchCli.execute(new String[]{"--inspect-usd", destination.toString(),
                         "--socketcan", "can0", "--tx-gap", "0"},
                 o -> new M749ReadFlashCliTest.WireEcu(ecu), s -> {}));
-        assertArrayEquals(ecu.original, M749UsdPatcher.readInspection(destination));
+        assertArrayEquals(ecu.original, M749UsdPatcher.readInspection(destination).snapshot);
         assertArrayEquals(new byte[]{1, 2, 3}, Files.readAllBytes(existing));
         assertFalse(Files.exists(destination.resolve(M749UsdPatcher.ATTEMPT_FILE)));
         assertEquals(1, ecu.resetCount);

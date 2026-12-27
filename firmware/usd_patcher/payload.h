@@ -3,8 +3,8 @@
 
 #define USD_BASE 0x1fffc000u
 #define USD_BYTES 4096u
-#define SNAPSHOT_ADDR 0x20019400u
-#define INVERSE_ADDR 0x2001a400u
+#define SNAPSHOT_ADDR 0x2001a000u
+#define INVERSE_ADDR 0x2001c400u
 #define COMMAND_ADDR 0x2001b400u
 #define REPORT_ADDR 0x2001b440u
 #define VECTOR_ADDR 0x2001b600u
@@ -12,10 +12,13 @@
 #define COMMAND_MAGIC 0x55445341u
 #define REPORT_MAGIC 0x55445352u
 #define ARM_VALUE 0xe7419b2cu
-#define TARGET_OPTION 0x05fau
 #define SUPPORTED_MCU 0x70084540u
-#define SUPPORTED_BOOT_CRC 0xd7b6b894u
-#define SUPPORTED_APP_CRC 0xb167c266u
+#define I865_BOOT_CRC 0xd7b6b894u
+#define I832_BOOT_CRC 0xe3186d26u
+
+_Static_assert(SNAPSHOT_ADDR >= 0x20019e00u && SNAPSHOT_ADDR + USD_BYTES <= COMMAND_ADDR,
+               "Snapshot overlaps OEM RAM or command");
+_Static_assert(INVERSE_ADDR + USD_BYTES <= 0x2001d400u, "Inverse overlaps private stack");
 #ifndef POLL_LIMIT
 #define POLL_LIMIT 0x01000000u
 #endif

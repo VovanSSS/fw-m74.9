@@ -10,13 +10,51 @@ import java.util.Arrays;
 import java.util.function.Consumer;
 import static com.rusefi.m749.M749Identification.bytes;
 
-/** Explicit I862 option maintenance, separate from firmware upload. */
+/** Explicit OEM option maintenance, separate from firmware upload. */
 final class M749UsdPatcher {
-    static final int SNAPSHOT = 0x20019400, COMMAND = 0x2001B400, REPORT = 0x2001B440;
-    static final int APP_CRC = 0xB167C266, BOOT_CRC = 0xD7B6B894, MCU = 0x70084540;
-    static final String SHA256 = "b112975af46925c3ca1f651a18a97fd68d733f38b3fa7d050eea3852428b213e";
+    static final int SNAPSHOT = 0x2001A000, COMMAND = 0x2001B400, REPORT = 0x2001B440;
+    static final int MCU = 0x70084540;
+    static final String SHA256 = "c18b7049164767e4f1bdebb53020edea99f193bc6d977815dc9c5e832e5a048e";
     static final String SNAPSHOT_FILE = "usd-before.bin", REPORT_FILE = "inspection.bin";
     static final String ATTEMPT_FILE = "apply-requested.txt";
+
+    enum Target {
+        I862("I862BA02_w2309v4", M749TargetProfile.I865, 0xB167C266, 0xFFFF, 0x05FA),
+        I835("I835GC02_w2349b1", M749TargetProfile.I832, 0x72BA8571, 0x5AA5, 0xFFFF);
+
+        final String software;
+        final M749TargetProfile loader;
+        final int appCrc, fap, option;
+
+        Target(String software, M749TargetProfile loader, int appCrc, int fap, int option) {
+            this.software = software;
+            this.loader = loader;
+            this.appCrc = appCrc;
+            this.fap = fap;
+            this.option = option;
+        }
+
+        boolean matches(byte[] record) {
+            return word(record, 9) == option && word(record, 10) == MCU &&
+                    word(record, 11) == loader.bootCrc && word(record, 14) == appCrc;
+        }
+
+        String description() {
+            return String.format("%s, loader %s %08X, application %08X, FAP=%04X, target EOPB0=%04X",
+                    software, loader, loader.bootCrc, appCrc, fap, option);
+        }
+    }
+
+    static final class Inspection {
+        final Target target;
+        final byte[] snapshot;
+
+        private Inspection(Target target, byte[] snapshot) {
+            this.target = target;
+            this.snapshot = snapshot;
+        }
+    }
+
     private final M749Uploader.Connection connection;
     private final M749RamHelper helper;
     private final Consumer<String> out;
@@ -31,7 +69,7 @@ final class M749UsdPatcher {
         try (InputStream in = M749UsdPatcher.class.getResourceAsStream("/usd_patcher_2001ba00.bin")) {
             if (in == null) throw new IOException("Bundled USD patcher is missing");
             byte[] data = in.readAllBytes();
-            if (data.length != 1804 || !FlashReadFile.hash(data).equals(SHA256)) {
+            if (data.length != 1952 || !FlashReadFile.hash(data).equals(SHA256)) {
                 throw new IOException("Bundled USD patcher size/SHA-256 mismatch");
             }
             return data;
@@ -43,12 +81,13 @@ final class M749UsdPatcher {
         return ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN).getInt(index * 4);
     }
 
-    static byte[] command(byte[] snapshot) throws IOException {
+    static byte[] command(Target target, byte[] snapshot) throws IOException {
         if (snapshot.length != 4096) throw new IOException("A complete 4096-byte USD snapshot is required");
         ByteBuffer b = ByteBuffer.wrap(snapshot).order(ByteOrder.LITTLE_ENDIAN);
         int old = b.getShort(16) & 65535;
-        if ((b.getShort(0) & 65535) != 65535 || (old != 0x00FF && old != 0x05FA)) {
-            throw new IOException("USD patch requires protected FAP=FFFF and EOPB0=00FF or 05FA");
+        if ((b.getShort(0) & 65535) != target.fap || (old != 0x00FF && old != target.option)) {
+            throw new IOException(String.format("%s requires FAP=%04X and EOPB0=00FF or %04X",
+                    target.software, target.fap, target.option));
         }
         for (int offset = 0; offset < snapshot.length; offset += 2) {
             int value = b.getShort(offset) & 65535;
@@ -58,7 +97,7 @@ final class M749UsdPatcher {
             }
         }
         ByteBuffer c = ByteBuffer.allocate(32).order(ByteOrder.LITTLE_ENDIAN);
-        for (int v : new int[]{0x55445341, 1, crc(snapshot), old, 0x05FA, 0xE7419B2C, 0x18BE64D3}) c.putInt(v);
+        for (int v : new int[]{0x55445341, 1, crc(snapshot), old, target.option, 0xE7419B2C, 0x18BE64D3}) c.putInt(v);
         c.putInt(crc(Arrays.copyOf(c.array(), 28)));
         return c.array();
     }
@@ -68,20 +107,22 @@ final class M749UsdPatcher {
                 word(data, 15) != crc(Arrays.copyOf(data, 60))) throw new IOException("Invalid USD report header/CRC");
     }
 
-    static void inspected(byte[] snapshot, byte[] data) throws IOException {
-        byte[] cmd = command(snapshot);
+    static Inspection inspected(byte[] snapshot, byte[] data) throws IOException {
         report(data);
-        if (word(data, 2) != 0 || word(data, 3) != 1 || word(data, 6) != crc(snapshot) ||
-                word(data, 8) != word(cmd, 3) || word(data, 9) != 0x05FA || word(data, 10) != MCU ||
-                word(data, 11) != BOOT_CRC || word(data, 12) != 0 || word(data, 13) != 0 || word(data, 14) != APP_CRC) {
-            throw new IOException("USD inspection did not qualify this snapshot and target");
+        for (Target target : Target.values()) {
+            if (!target.matches(data)) continue;
+            byte[] cmd = command(target, snapshot);
+            if (word(data, 2) == 0 && word(data, 3) == 1 && word(data, 6) == crc(snapshot) &&
+                    word(data, 8) == word(cmd, 3) && word(data, 12) == 0 && word(data, 13) == 0) {
+                return new Inspection(target, snapshot);
+            }
         }
+        throw new IOException("USD inspection did not qualify this snapshot and target");
     }
 
-    static byte[] readInspection(Path directory) throws IOException {
-        byte[] snapshot = Files.readAllBytes(directory.resolve(SNAPSHOT_FILE));
-        inspected(snapshot, Files.readAllBytes(directory.resolve(REPORT_FILE)));
-        return snapshot;
+    static Inspection readInspection(Path directory) throws IOException {
+        return inspected(Files.readAllBytes(directory.resolve(SNAPSHOT_FILE)),
+                Files.readAllBytes(directory.resolve(REPORT_FILE)));
     }
 
     static void saveNew(Path path, byte[] data) throws IOException {
@@ -99,17 +140,29 @@ final class M749UsdPatcher {
         return r;
     }
 
-    private void requireApplication() throws IOException, InterruptedException {
+    private String identity(int did) throws IOException, InterruptedException {
+        byte[] response = query(bytes(0x22, 0xF1, did), bytes(0x62, 0xF1, did), 5_000);
+        return new String(response, 3, response.length - 3, java.nio.charset.StandardCharsets.US_ASCII).trim();
+    }
+
+    private Target requireApplication(Target expected) throws IOException, InterruptedException {
         byte[] session = query(bytes(0x22, 0xF1, 0x86), bytes(0x62, 0xF1, 0x86), 5_000);
         if (session.length != 4 || (session[3] != 1 && session[3] != 3 && session[3] != 0x60)) {
-            throw new IOException("USD patcher requires the running I862 OEM application; resident-loader launch is unavailable");
+            throw new IOException("USD patcher requires the running OEM application; resident-loader launch is unavailable");
         }
-        byte[] identity = query(bytes(0x22, 0xF1, 0x89), bytes(0x62, 0xF1, 0x89), 5_000);
-        String software = new String(identity, 3, identity.length - 3, java.nio.charset.StandardCharsets.US_ASCII)
-                .replace("\0", "").trim();
-        if (!software.equals("I862BA02_w2309v4")) throw new IOException("USD patcher requires I862BA02_w2309v4; received " + software);
-        // The payload also computes both complete CRC domains before any USD mutation.
-        helper.enterApplication(out);
+        String software = identity(0x89);
+        for (Target target : Target.values()) {
+            if (!target.software.equals(software)) continue;
+            if (expected != null && target != expected)
+                throw new IOException("USD inspection is for " + expected.software + "; received " + software);
+            if (target == Target.I835 && !identity(0x92).equals("8450111647"))
+                throw new IOException("I835 USD maintenance requires ECU part 8450111647");
+            out.accept("USD target: " + target.description());
+            // The payload also computes both complete CRC domains before any USD mutation.
+            helper.enterApplication(out);
+            return target;
+        }
+        throw new IOException("Unsupported OEM application for USD maintenance: " + software);
     }
 
     private void stage(byte[] payload) throws IOException, InterruptedException {
@@ -134,7 +187,7 @@ final class M749UsdPatcher {
     }
 
     void inspect(Path directory, byte[] payload) throws IOException, InterruptedException {
-        requireApplication();
+        Target target = requireApplication(null);
         stage(payload);
         out.accept("Inspecting USD; no option erase or programming is requested");
         launch(0x2001BA00);
@@ -151,7 +204,8 @@ final class M749UsdPatcher {
         for (int offset = 0; offset < snapshot.length; offset += 1024) {
             System.arraycopy(stableRecord(SNAPSHOT + offset, 1024), 0, snapshot, offset, 1024);
         }
-        inspected(snapshot, record);
+        if (inspected(snapshot, record).target != target)
+            throw new IOException("USD inspection target differs from the running application");
         saveNew(directory.resolve(SNAPSHOT_FILE), snapshot);
         saveNew(directory.resolve(REPORT_FILE), record);
         out.accept("USD inspection saved: " + directory + "; SHA-256 " + FlashReadFile.hash(snapshot));
@@ -163,10 +217,12 @@ final class M749UsdPatcher {
         out.accept("OEM application session 01 confirmed; inspection does not authorize apply");
     }
 
-    int apply(Path directory, byte[] snapshot, byte[] payload) throws IOException, InterruptedException {
-        byte[] cmd = command(snapshot);
+    int apply(Path directory, Inspection inspection, byte[] payload) throws IOException, InterruptedException {
+        Target target = inspection.target;
+        byte[] snapshot = inspection.snapshot;
+        byte[] cmd = command(target, snapshot);
         if (Files.exists(directory.resolve(ATTEMPT_FILE))) throw new IOException("An apply attempt is already recorded; verify its outcome, do not replay it");
-        requireApplication();
+        requireApplication(target);
         stage(payload);
         helper.writeRam(COMMAND, cmd);
         // A durable marker prevents a second launch with the same inspection after an ambiguous outcome.
@@ -188,21 +244,25 @@ final class M749UsdPatcher {
         byte[] record = stableRecord(REPORT, 64);
         report(record);
         saveNew(directory.resolve("apply-return.bin"), record);
-        if (word(record, 2) == 2 && word(record, 6) == crc(snapshot) && word(record, 8) == 0x05FA &&
-                word(record, 9) == 0x05FA && word(record, 10) == MCU && word(record, 11) == BOOT_CRC &&
-                word(record, 14) == APP_CRC && word(record, 12) == 0 && word(record, 13) == 0 && word(record, 3) == 1) {
-            out.accept("RAM option was already configured; no USD erase. Reader helper remains active.");
+        if (word(record, 2) == 2 && word(record, 6) == crc(snapshot) && word(record, 8) == target.option &&
+                word(cmd, 3) == target.option && target.matches(record) && word(record, 12) == 0 &&
+                word(record, 13) == 0 && word(record, 3) == 1) {
+            out.accept(String.format("EOPB0 already %04X; no USD erase. Reader helper remains active.", target.option));
             return 0;
         }
         throw new IOException(String.format("USD patch did not complete: status %02X; reader helper remains active", word(record, 2)));
     }
 
-    void verify(Path directory, byte[] snapshot) throws IOException, InterruptedException {
+    void verify(Path directory, Inspection inspection) throws IOException, InterruptedException {
+        Target target = inspection.target;
+        byte[] snapshot = inspection.snapshot;
+        if (word(command(target, snapshot), 3) == target.option)
+            throw new IOException("Inspection already has the target EOPB0. No erase result is expected.");
         byte[] session = query(bytes(0x22, 0xF1, 0x86), bytes(0x62, 0xF1, 0x86), 5_000);
         if (session.length != 4 || session[3] != 2) throw new IOException("Verification requires the ECU already in loader session 02; no reset or session transition sent");
         M749ChecksumReader reader = new M749ChecksumReader(connection);
         reader.authenticate();
-        if (reader.checkProfile() != M749TargetProfile.I865) throw new IOException("Wrong loader for USD patch verification");
+        if (reader.checkProfile() != target.loader) throw new IOException("Wrong loader for USD patch verification");
         byte[] record = new byte[64];
         for (int i = 0; i < record.length; i++) {
             boolean found = false;
@@ -216,11 +276,11 @@ final class M749UsdPatcher {
             if (!found) throw new IOException("USD result changed during read");
         }
         report(record);
-        byte[] expected = snapshot.clone(); expected[16] = (byte) 0xFA; expected[17] = 5;
+        byte[] expected = snapshot.clone();
+        ByteBuffer.wrap(expected).order(ByteOrder.LITTLE_ENDIAN).putShort(16, (short) target.option);
         if (word(record, 2) != 1 || word(record, 3) != 6 || word(record, 6) != crc(snapshot) ||
-                word(record, 7) != crc(expected) || word(record, 8) != word(command(snapshot), 3) ||
-                word(record, 9) != 0x05FA || word(record, 10) != MCU || word(record, 11) != BOOT_CRC ||
-                word(record, 12) != 1 || word(record, 13) != 0 || word(record, 14) != APP_CRC)
+                word(record, 7) != crc(expected) || word(record, 8) != 0x00FF ||
+                !target.matches(record) || word(record, 12) != 1 || word(record, 13) != 0)
             throw new IOException("Retained USD report does not certify this patch; no reset or retry requested");
         out.accept("Checking every USD byte against the saved snapshot with only EOPB0 changed");
         for (int i = 0; i < expected.length; i++) {
@@ -238,7 +298,7 @@ final class M749UsdPatcher {
                 throw new IOException("Retained USD report changed during verification");
         }
         saveNew(directory.resolve("verification.bin"), record);
-        out.accept("Verified all 4096 USD bytes: EOPB0=05FA, FAP and other options preserved. "
+        out.accept(String.format("Verified all 4096 USD bytes: EOPB0=%04X, FAP and other options preserved. ", target.option)
                 + "The retained record matches this snapshot; its age is not established. Verification requested no reset or session change; the ECU may return to its default session on its own. Cold boot is not checked.");
     }
 }

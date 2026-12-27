@@ -51,10 +51,10 @@ final class M749UsdPatchCli {
         catch (IllegalArgumentException e) { out.accept(e.getMessage()); usage(out); return 2; }
         byte[] payload = M749UsdPatcher.load();
         M749RamHelper.load();
-        byte[] snapshot = o.mode.equals("--inspect-usd") ? null : M749UsdPatcher.readInspection(o.directory);
+        M749UsdPatcher.Inspection inspection = o.mode.equals("--inspect-usd") ? null : M749UsdPatcher.readInspection(o.directory);
         if (o.dryRun) {
-            out.accept(String.format("USD patch inputs valid: snapshot CRC %08X; target EOPB0=05FA; payload SHA-256 %s",
-                    M749UsdPatcher.crc(snapshot), M749UsdPatcher.SHA256));
+            out.accept(String.format("USD patch inputs valid: %s; snapshot CRC %08X; payload SHA-256 %s",
+                    inspection.target.description(), M749UsdPatcher.crc(inspection.snapshot), M749UsdPatcher.SHA256));
             out.accept("Dry run complete; no adapter opened. Live application, protection and saved-option checks remain mandatory.");
             return 0;
         }
@@ -62,7 +62,7 @@ final class M749UsdPatchCli {
             throw new IOException("Apply already attempted with this inspection; use --verify-usd-patch, not another apply");
         if (o.mode.equals("--verify-usd-patch") && Files.exists(o.directory.resolve("verification.bin")))
             throw new IOException("Verification output already exists; existing record will not be overwritten");
-        if (snapshot == null) {
+        if (inspection == null) {
             try {
                 Files.createDirectory(o.directory);
             } catch (FileAlreadyExistsException e) {
@@ -74,13 +74,13 @@ final class M749UsdPatchCli {
                         + e.getMessage(), e);
             }
         }
-        out.accept("USD maintenance supports only the exact I862 OEM application; apply and power-cycle retention passed on one unit.");
+        out.accept("I835 USD maintenance has offline validation only. A previous payload passed on one I862 ECU.");
         try (RawCanTransport transport = factory.open(o)) {
             M749UsdPatcher patcher = new M749UsdPatcher(o.client(transport, out), o.stmin, out);
             switch (o.mode) {
                 case "--inspect-usd": patcher.inspect(o.directory, payload); return 0;
-                case "--patch-usd": return patcher.apply(o.directory, snapshot, payload);
-                case "--verify-usd-patch": patcher.verify(o.directory, snapshot); return 0;
+                case "--patch-usd": return patcher.apply(o.directory, inspection, payload);
+                case "--verify-usd-patch": patcher.verify(o.directory, inspection); return 0;
                 default: throw new AssertionError(o.mode);
             }
         }
@@ -93,7 +93,9 @@ final class M749UsdPatchCli {
         out.accept("m749-cli --verify-usd-patch INSPECTION_DIRECTORY [connection options]");
         out.accept("Inspect saves the full options and a checked result, then resets the reader back to OEM application.");
         out.accept("Apply erases/restores USD with FAP preserved; keep stable power. It cannot recover from power loss.");
-        out.accept("Supported target: I862BA02, MCU 70084540, loader D7B6B894, application B167C266, FAP=FFFF.");
+        for (M749UsdPatcher.Target target : M749UsdPatcher.Target.values())
+            out.accept("Supported target: MCU 70084540, " + target.description());
+        out.accept("I835 requires part 8450111647. EOPB0 stays erased for rusEFI first-boot setup. Offline validation only.");
         out.accept("A failed application or resident loader cannot launch this patcher; OEM restoration is separate.");
         out.accept("Exit 3: apply outcome unconfirmed; verify, never automatically retry. Verification requests no reset.");
         M749ConnectionOptions.usage(out);

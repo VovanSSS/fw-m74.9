@@ -1,5 +1,5 @@
 ENTRY(inspect_entry)
-MEMORY { CODE (rx) : ORIGIN = 0x2001ba00, LENGTH = 0x1a00 }
+MEMORY { CODE (rx) : ORIGIN = 0x2001ba00, LENGTH = 0xa00 /* inverse snapshot starts at 0x2001c400 */ }
 SECTIONS {
     .text : { KEEP(*(.entry)) *(.text*) *(.rodata*) } > CODE
     .data : { *(.data*) } > CODE

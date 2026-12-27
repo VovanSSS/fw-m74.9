@@ -17,7 +17,7 @@ enum M749TargetProfile {
     // OEM software labels grouped by their resident-loader contract. Application
     // CAN behavior, session admission and credentials require separate checks.
     // I812: I812NA01, I812TA01
-    // I832: I815NB02, I832GA01, I872GA02
+    // I832: I815NB02, I832GA01, I835GC02, I872GA02
     // I865: I862BA02, I865LB52
     I865(0xD7B6B894, 0x08060000,
             new int[]{0x08201E2C, 0x08201D84, 0x08204B7C},

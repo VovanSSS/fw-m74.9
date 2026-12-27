@@ -579,3 +579,19 @@ commit. Validation remains 247 passing Java tests and successful CLI/console
 builds; staged whitespace and scope checked. No implementation changes since
 that validation. Unrelated simulator notes, generated files, local scripts and
 submodule changes remain uncommitted. No push or additional ECU operation.
+
+## 2026-12-27 - I835GC02 USD maintenance (rusEFI issue 10938)
+
+Added inspection, confirmed apply, dry run and verification for
+I835GC02_w2349b1 / 8450111647. The I832 loader and application CRCs in the
+issue backup recompute to E3186D26 and 72BA8571. The application uses static
+RAM up to 20019E00, overlapping the old snapshot. Moved both buffers and
+limited the linked code size. I835 leaves EOPB0 erased for first-boot setup
+and restores the original inactive FAP. I862 keeps its protected 05FA path.
+
+All 250 custom Java tests passed. The GCC 14.2.1 check-bundle rebuild matched
+the 1952-byte resource and packaged console. CLI dry run accepted the emulated
+inspection. With the issue backups, the Thumb payload under Unicorn changed
+only offset 011 (00 to FF), giving page CRC C0FBFF1E -> FCEF198D. Already
+erased, wrong protection, wrong target and altered application cases made no
+flash controller writes. No CAN or physical ECU testing was performed.

@@ -180,7 +180,7 @@ public final class M749Panel extends JPanel {
         transferRow.add(readFlash);
         transferRow.add(writeFlash);
         usdMaintenance.setName("usdMaintenance");
-        usdMaintenance.setToolTipText("I862 option backup, explicit RAM option repair, and verification");
+        usdMaintenance.setToolTipText("I835/I862 option backup, explicit RAM option repair, and verification");
         transferRow.add(usdMaintenance);
         transferRow.setMaximumSize(new Dimension(Integer.MAX_VALUE, transferRow.getPreferredSize().height));
         top.add(transferRow);
@@ -431,7 +431,7 @@ public final class M749Panel extends JPanel {
 
     private static UsdSelection chooseUsd(Component parent) {
         UsdAction action = (UsdAction) JOptionPane.showInputDialog(parent,
-                "I862 OEM application only. Apply and power-cycle retention tested on one unit.",
+                "I835GC02_w2349b1 (8450111647, offline validation only) or I862BA02_w2309v4.",
                 "USD maintenance", JOptionPane.PLAIN_MESSAGE, null, UsdAction.values(), UsdAction.INSPECT);
         if (action == null) return null;
         JFileChooser chooser = new JFileChooser();
@@ -449,14 +449,14 @@ public final class M749Panel extends JPanel {
         }
         if (action == UsdAction.APPLY) {
             try {
-                byte[] snapshot = M749UsdPatcher.readInspection(directory);
+                M749UsdPatcher.Inspection inspection = M749UsdPatcher.readInspection(directory);
                 if (java.nio.file.Files.exists(directory.resolve(M749UsdPatcher.ATTEMPT_FILE)))
                     throw new java.io.IOException("Apply was already attempted. Choose Verify applied patch instead.");
-                String message = String.format("Apply RAM option patch from %s?\nSnapshot CRC: %08X\n"
+                String message = String.format("Apply RAM option patch from %s?\n%s\nSnapshot CRC: %08X\n"
                                 + "This erases and restores the entire USD area, preserving protection and other options.\n"
                                 + "Keep power connected. Power loss can leave incomplete options.\n"
                                 + "A lost reply must not trigger another apply. Use Verify applied patch to check the outcome.",
-                        directory, M749UsdPatcher.crc(snapshot));
+                        directory, inspection.target.description(), M749UsdPatcher.crc(inspection.snapshot));
                 if (JOptionPane.showConfirmDialog(parent, message, "Confirm USD erase/restore",
                         JOptionPane.OK_CANCEL_OPTION, JOptionPane.WARNING_MESSAGE) != JOptionPane.OK_OPTION) return null;
             } catch (java.io.IOException e) {

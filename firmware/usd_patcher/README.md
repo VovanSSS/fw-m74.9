@@ -1,11 +1,20 @@
-# I862 USD patcher
+# M74.9 USD patcher
 
-Standalone RAM maintenance payload for protected I862BA02 options. This is
-separate from normal firmware startup and upload. It changes EOPB0 from 00FF
-(128 KiB SRAM) to 05FA (384 KiB), preserving raw FAP=FFFF and every other USD
-halfword. Already-configured 05FA returns without erasing.
+Standalone RAM maintenance payload, separate from normal startup and upload.
+The two supported profiles preserve FAP and every other USD halfword except
+EOPB0. The payload accepts 00FF or the profile's target option. If already
+at the target it returns without erasing.
 
-Live erase/restore and retained-result retrieval passed on one protected I862
+| OEM | Loader CRC | Application CRC | Static RAM end | FAP | Target EOPB0 |
+| --- | --- | --- | --- | --- | --- |
+| I835GC02_w2349b1 | E3186D26 | 72BA8571 | 20019E00 | 5AA5 | FFFF (erased for first boot) |
+| I862BA02_w2309v4 | D7B6B894 | B167C266 | 20019320 | FFFF | 05FA (384 KiB) |
+
+I835 has offline validation only. To exercise the bundled Thumb image with
+Unicorn 2 and the I835 backups, run
+`python3 tests/validate_usd_patcher.py FULL.bin USD.bin` from the board root.
+
+An earlier payload passed live erase/restore and result retrieval on one I862
 unit on 2026-11-09. After a user-reported physical power cycle, stock
 application diagnostics and duplicate full-page reads confirmed option
 retention on this unit. High-RAM runtime operation, watchdog timing margins
@@ -21,10 +30,10 @@ make -C firmware/usd_patcher CROSS_COMPILE=/path/to/bin/arm-none-eabi-
 make -C firmware/usd_patcher check-bundle CROSS_COMPILE=/path/to/bin/arm-none-eabi-
 ```
 
-The build produces a 1804-byte raw image. Java bundles
+The build produces a 1952-byte raw image. Java bundles
 `java-custom-ui/src/main/resources/usd_patcher_2001ba00.bin` and checks its
 length and SHA-256 before adapter access. Expected SHA-256:
-`b112975af46925c3ca1f651a18a97fd68d733f38b3fa7d050eea3852428b213e`.
+`c18b7049164767e4f1bdebb53020edea99f193bc6d977815dc9c5e832e5a048e`.
 The source rebuild must match that resource. Deliberate payload updates require
 reviewing the resource and Java integrity constant together. No ARM toolchain
 is needed for the ordinary Java/console build. Do not package a shortened
@@ -36,8 +45,8 @@ poll-limit test build.
 | --- | --- |
 | Code / inspect entry | 2001BA00, exact BIN length |
 | Apply entry | 2001BA04 |
-| Original snapshot | 20019400, 4096 bytes |
-| Inverse snapshot | 2001A400, 4096 bytes |
+| Original snapshot | 2001A000, 4096 bytes |
+| Inverse snapshot | 2001C400, 4096 bytes |
 | Apply command | 2001B400, 32 bytes |
 | Current result | 2001B440, 64 bytes |
 | Temporary vectors | 2001B600, 256 bytes |
@@ -45,11 +54,18 @@ poll-limit test build.
 | Reset-retained result | 20000040, 64 bytes |
 
 Requires privileged thread mode on MSP, aligned caller SP in
-2001E440..20020000, MCU 70084540, loader CRC D7B6B894, application CRC B167C266,
-and application static-RAM boundary 20019320. The payload computes both whole
-CRC domains and compares their stored words. FAP must be active, raw FAP FFFF,
-USDERR clear, debugger inactive, SLIB disabled and both flash banks idle.
-A matching software name alone is insufficient.
+2001E440..20020000 and MCU 70084540. The payload recomputes both complete
+CRC domains, compares their stored words and checks the corresponding RAM
+boundary. The snapshot lies above both OEM static RAM areas. The linker
+limits code to 2001BA00..2001C3FF. The reader can overwrite the inverse
+snapshot after the patcher returns. It needs only the original and report.
+
+The raw FAP halfword and latched protection state must agree with the
+profile. USDERR must be clear, debugger inactive, SLIB disabled and both
+flash banks idle. I862 never programs FAP. I835 requires inactive protection
+and restores 5AA5 first after erase, following the [Artery driver](https://github.com/ArteryTek/AT32F435_437_Firmware_Library/blob/master/libraries/drivers/src/at32f435_437_flash.c).
+The I835 restore skips EOPB0 so its raw value stays FFFF. Writing FF as
+data would produce 00FF again.
 
 Inspection snapshots the entire raw 4096-byte USD page and its inverse, checks
 defined-field encodings and returns to the caller. Table 5-5 reserved byte

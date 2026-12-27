@@ -1,5 +1,6 @@
 package com.rusefi.m749;
 
+import com.rusefi.m749.M749UsdPatcher.Target;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
@@ -21,12 +22,16 @@ class M749UsdPatcherTest {
         return data;
     }
     static byte[] report(byte[] snapshot, boolean applied) {
-        byte[] after = snapshot.clone(); after[16] = (byte) 0xFA; after[17] = 5;
+        return report(snapshot, applied, Target.I862);
+    }
+    static byte[] report(byte[] snapshot, boolean applied, Target target) {
+        byte[] after = snapshot.clone();
+        ByteBuffer.wrap(after).order(ByteOrder.LITTLE_ENDIAN).putShort(16, (short) target.option);
         ByteBuffer b = ByteBuffer.allocate(64).order(ByteOrder.LITTLE_ENDIAN);
         for (int v : new int[]{0x55445352, 1, applied ? 1 : 0, applied ? 6 : 1, 4094, 0,
                 M749UsdPatcher.crc(snapshot), applied ? M749UsdPatcher.crc(after) : 0,
-                (snapshot[16] & 255) | (snapshot[17] & 255) << 8, 0x05FA,
-                M749UsdPatcher.MCU, M749UsdPatcher.BOOT_CRC, applied ? 1 : 0, 0, M749UsdPatcher.APP_CRC}) b.putInt(v);
+                (snapshot[16] & 255) | (snapshot[17] & 255) << 8, target.option,
+                M749UsdPatcher.MCU, target.loader.bootCrc, applied ? 1 : 0, 0, target.appCrc}) b.putInt(v);
         b.putInt(M749UsdPatcher.crc(Arrays.copyOf(b.array(), 60)));
         return b.array();
     }
@@ -46,16 +51,18 @@ class M749UsdPatcherTest {
         byte[] original = snapshot(), options = original.clone();
         boolean payload, loseApply = true, rejectInspect, stuckMatch, unstable;
         int session = 1, faultWrite = -1, writes, resetCount, recordReads;
-        String identity = "I862BA02_w2309v4";
+        String identity = "I862BA02_w2309v4", part = "8450111647";
+        Target target = Target.I862;
         Path output;
         Ecu() throws IOException {
-            for (M749TargetProfile p : M749TargetProfile.values()) if (p == M749TargetProfile.I865) {
-                put(0x0822DFFC, ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(p.bootCrc).array());
-                for (int n = 0; n < p.addresses.length; n++) {
-                    String hex = p.sentinels[n]; byte[] data = new byte[hex.length()/2];
-                    for (int i = 0; i < data.length; i++) data[i] = (byte) Integer.parseInt(hex.substring(i*2, i*2+2), 16);
-                    put(p.addresses[n], data);
-                }
+            setLoader(M749TargetProfile.I865);
+        }
+        void setLoader(M749TargetProfile p) {
+            put(0x0822DFFC, ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(p.bootCrc).array());
+            for (int n = 0; n < p.addresses.length; n++) {
+                String hex = p.sentinels[n]; byte[] data = new byte[hex.length()/2];
+                for (int i = 0; i < data.length; i++) data[i] = (byte) Integer.parseInt(hex.substring(i*2, i*2+2), 16);
+                put(p.addresses[n], data);
             }
         }
         void put(int address, byte[] data) { for (int i = 0; i < data.length; i++) memory.put(address + i, data[i]); }
@@ -64,9 +71,10 @@ class M749UsdPatcherTest {
             if (sid == 0x22) {
                 requests.add(q.clone());
                 if ((q[1] & 255) == 0xF1 && (q[2] & 255) == 0x86) return bytes(0x62, 0xF1, 0x86, session);
-                assertArrayEquals(bytes(0x22, 0xF1, 0x89), q);
-                byte[] name = (identity + "\0\0").getBytes(java.nio.charset.StandardCharsets.US_ASCII);
-                byte[] r = Arrays.copyOf(bytes(0x62, 0xF1, 0x89), 3 + name.length);
+                boolean hardware = (q[2] & 255) == 0x92;
+                if (!hardware) assertArrayEquals(bytes(0x22, 0xF1, 0x89), q);
+                byte[] name = ((hardware ? part : identity) + "\0\0").getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+                byte[] r = Arrays.copyOf(bytes(0x62, 0xF1, q[2]), 3 + name.length);
                 System.arraycopy(name, 0, r, 3, name.length); return r;
             }
             if (sid == 0x3D) {
@@ -83,17 +91,23 @@ class M749UsdPatcherTest {
                 if (!payload) return bytes(0x71, 1, 0xF0, 0, 0x7C, 0, 0);
                 int entry = integer(q, 4);
                 if (entry == 0x2001BA00) {
-                    byte[] r = report(original, false);
+                    byte[] r = report(original, false, target);
                     if (rejectInspect) setWord(r, 2, 0x20);
                     put(M749UsdPatcher.REPORT, r); put(M749UsdPatcher.SNAPSHOT, original);
                     return bytes(0x71, 1, 0xF0, 0);
                 }
                 assertEquals(0x2001BA04, entry);
                 if (output != null) assertTrue(Files.exists(output.resolve(M749UsdPatcher.ATTEMPT_FILE)));
-                put(M749BootDiagnostic.ADDRESS, report(original, true));
-                options[16] = (byte) 0xFA; options[17] = 5; session = 2;
+                if ((ByteBuffer.wrap(original).order(ByteOrder.LITTLE_ENDIAN).getShort(16) & 65535) == target.option) {
+                    byte[] unchanged = report(original, false, target);
+                    setWord(unchanged, 2, 2);
+                    put(M749UsdPatcher.REPORT, unchanged);
+                    return bytes(0x71, 1, 0xF0, 0);
+                }
+                put(M749BootDiagnostic.ADDRESS, report(original, true, target));
+                ByteBuffer.wrap(options).order(ByteOrder.LITTLE_ENDIAN).putShort(16, (short) target.option); session = 2;
                 if (loseApply) throw new UdsClient.Timeout(0x31, "awaiting the response");
-                byte[] r = report(original, false); setWord(r, 2, 0x18); put(M749UsdPatcher.REPORT, r);
+                byte[] r = report(original, false, target); setWord(r, 2, 0x18); put(M749UsdPatcher.REPORT, r);
                 return bytes(0x71, 1, 0xF0, 0);
             }
             if (sid == 0x31 && (q[2] & 255) == 0xFF) {
@@ -128,22 +142,22 @@ class M749UsdPatcherTest {
 
     @Test void commandMatchesIndependentKnownCrcAndExactAbi() throws Exception {
         assertEquals(0x0376E6E7, M749UsdPatcher.crc("123456789".getBytes()));
-        byte[] cmd = M749UsdPatcher.command(snapshot());
+        byte[] cmd = M749UsdPatcher.command(Target.I862, snapshot());
         assertEquals(32, cmd.length);
         assertArrayEquals(new int[]{0x55445341, 1, M749UsdPatcher.crc(snapshot()), 255, 0x05FA, 0xE7419B2C, 0x18BE64D3},
                 java.util.stream.IntStream.range(0, 7).map(i -> M749UsdPatcher.word(cmd, i)).toArray());
         assertEquals(M749UsdPatcher.crc(Arrays.copyOf(cmd, 28)), M749UsdPatcher.word(cmd, 7));
-        assertEquals(1804, M749UsdPatcher.load().length);
+        assertEquals(1952, M749UsdPatcher.load().length);
     }
 
     @Test void rejectsPartialUnprotectedMalformedDefinedAndUnsupportedRamOptions() throws Exception {
-        for (int length : new int[]{32, 4095, 4097}) assertThrows(IOException.class, () -> M749UsdPatcher.command(new byte[length]));
+        for (int length : new int[]{32, 4095, 4097}) assertThrows(IOException.class, () -> M749UsdPatcher.command(Target.I862, new byte[length]));
         for (int[] mutation : new int[][]{{0, 0x5AA5}, {16, 0xFFFF}, {16, 0x06F9}, {80, 0x0000}}) {
             byte[] data = snapshot(); ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN).putShort(mutation[0], (short) mutation[1]);
-            assertThrows(IOException.class, () -> M749UsdPatcher.command(data));
+            assertThrows(IOException.class, () -> M749UsdPatcher.command(Target.I862, data));
         }
         byte[] good = snapshot(); good[16] = (byte) 0xFA; good[17] = 5;
-        assertEquals(0x05FA, M749UsdPatcher.word(M749UsdPatcher.command(good), 3));
+        assertEquals(0x05FA, M749UsdPatcher.word(M749UsdPatcher.command(Target.I862, good), 3));
     }
 
     @Test void onlyDocumentedReservedHalfwordsBypassComplementValidation() throws Exception {
@@ -153,12 +167,12 @@ class M749UsdPatcherTest {
                 byte[] raw = snapshot();
                 ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN).putShort(offset, (short) value);
                 M749UsdPatcher.inspected(raw, report(raw, false));
-                assertEquals(M749UsdPatcher.crc(raw), M749UsdPatcher.word(M749UsdPatcher.command(raw), 2));
+                assertEquals(M749UsdPatcher.crc(raw), M749UsdPatcher.word(M749UsdPatcher.command(Target.I862, raw), 2));
             }
         }
         for (int offset : new int[]{0,0x10,0x14,0x18,0x1a,0x34,0x42,0x4c,0xffe}) {
             byte[] raw = snapshot(); ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN).putShort(offset,(short)0x1234);
-            assertThrows(IOException.class, () -> M749UsdPatcher.command(raw), "Defined offset " + offset);
+            assertThrows(IOException.class, () -> M749UsdPatcher.command(Target.I862, raw), "Defined offset " + offset);
         }
     }
 
@@ -178,18 +192,19 @@ class M749UsdPatcherTest {
         Ecu ecu = new Ecu(); ecu.output = dir;
         M749UsdPatcher patcher = new M749UsdPatcher(ecu, 1, s -> {});
         patcher.inspect(dir, M749UsdPatcher.load());
-        assertArrayEquals(ecu.original, M749UsdPatcher.readInspection(dir));
+        M749UsdPatcher.Inspection inspection = M749UsdPatcher.readInspection(dir);
+        assertArrayEquals(ecu.original, inspection.snapshot);
         assertEquals(1, ecu.resetCount);
         assertEquals(1, ecu.requests.stream().filter(q -> q[0] == 0x10).count());
-        assertTrue(ecu.requests.stream().filter(q -> q[0] == 0x3D).anyMatch(q -> q.length == 276), "Final 268-byte payload block");
+        assertTrue(ecu.requests.stream().filter(q -> q[0] == 0x3D).anyMatch(q -> q.length == 424), "Final 416-byte payload block");
         ecu.requests.clear();
-        assertEquals(3, patcher.apply(dir, ecu.original, M749UsdPatcher.load()));
+        assertEquals(3, patcher.apply(dir, inspection, M749UsdPatcher.load()));
         assertEquals(1, ecu.requests.stream().filter(q -> q[0] == 0x31).count());
         assertFalse(ecu.requests.stream().anyMatch(q -> q[0] == 0x11));
         int count = ecu.requests.size();
-        assertThrows(IOException.class, () -> patcher.apply(dir, ecu.original, M749UsdPatcher.load()));
+        assertThrows(IOException.class, () -> patcher.apply(dir, inspection, M749UsdPatcher.load()));
         assertEquals(count, ecu.requests.size());
-        patcher.verify(dir, ecu.original);
+        patcher.verify(dir, inspection);
         assertTrue(Files.exists(dir.resolve("verification.bin")));
         assertEquals(1, ecu.resetCount);
     }
@@ -207,14 +222,14 @@ class M749UsdPatcherTest {
     @Test void reservedZeroHalfwordsAreAcceptedAndUnrelatedRejectionsStillSaveDiagnosticRecord() throws Exception {
         byte[] raw = snapshot();
         Arrays.fill(raw, 0x48, 0x4C, (byte) 0);
-        byte[] cmd = M749UsdPatcher.command(raw);
+        byte[] cmd = M749UsdPatcher.command(Target.I862, raw);
         assertEquals(M749UsdPatcher.crc(raw), M749UsdPatcher.word(cmd, 2));
         M749UsdPatcher.inspected(raw, report(raw, false));
         Ecu ecu = new Ecu() {
             @Override public byte[] exchange(byte[] q, byte[] prefix, long timeout) throws IOException {
                 byte[] reply = super.exchange(q, prefix, timeout);
                 if (q[0] == 0x31 && (q[2] & 255) == 0xF0 && payload) {
-                    byte[] record = report(original, false);
+                    byte[] record = report(original, false, target);
                     setWord(record, 2, 0x16); setWord(record, 3, 0); setWord(record, 4, 0x48);
                     put(M749UsdPatcher.REPORT, record);
                 }
@@ -235,6 +250,83 @@ class M749UsdPatcherTest {
         assertEquals(0, ecu.resetCount);
     }
 
+    private static Ecu i835() throws Exception {
+        Ecu ecu = new Ecu();
+        ecu.identity = "I835GC02_w2349b1";
+        ecu.target = Target.I835;
+        ecu.setLoader(M749TargetProfile.I832);
+        // Recreate the issue 10938 page without distributing the ECU backup.
+        ByteBuffer b = ByteBuffer.wrap(ecu.original).order(ByteOrder.LITTLE_ENDIAN);
+        while (b.hasRemaining()) b.putShort((short) 0x00FF);
+        b.putShort(0, (short) 0x5AA5).putInt(0x48, 0);
+        ecu.options = ecu.original.clone();
+        return ecu;
+    }
+
+    @Test void i835Maintenance() throws Exception {
+        Ecu ecu = i835();
+        assertEquals("09e4e7982ac13017347bc22b814eb3cbf63120d7175e2d4471463c20257fed6a",
+                FlashReadFile.hash(ecu.original));
+        List<String> log = new ArrayList<>();
+        M749UsdPatcher patcher = new M749UsdPatcher(ecu, 1, log::add);
+        patcher.inspect(directory, M749UsdPatcher.load());
+        M749UsdPatcher.Inspection inspection = M749UsdPatcher.readInspection(directory);
+        assertEquals(Target.I835, inspection.target);
+        assertArrayEquals(ecu.original, inspection.snapshot);
+        assertEquals(0, M749UsdPatchCli.execute(new String[]{"--patch-usd", directory.toString(), "--dry-run"},
+                o -> { throw new AssertionError("Adapter opened"); }, log::add));
+        assertTrue(log.stream().anyMatch(m -> m.contains("72BA8571") && m.contains("EOPB0=FFFF") && m.contains("C0FBFF1E")));
+        assertEquals(3, patcher.apply(directory, inspection, M749UsdPatcher.load()));
+        byte[] cmd = new byte[32];
+        for (int i = 0; i < cmd.length; i++) cmd[i] = ecu.memory.get(M749UsdPatcher.COMMAND + i);
+        assertEquals(0xFFFF, M749UsdPatcher.word(cmd, 4));
+        assertEquals(0xFCEF198D, M749UsdPatcher.crc(ecu.options));
+        patcher.verify(directory, inspection);
+        assertTrue(Files.exists(directory.resolve("verification.bin")));
+        assertTrue(log.stream().anyMatch(m -> m.contains("Verified all 4096 USD bytes: EOPB0=FFFF")));
+    }
+
+    @Test void i835AlreadyErasedReturnsWithoutResetAndRejects05fa() throws Exception {
+        Ecu ecu = i835();
+        ecu.original[17] = (byte) 0xFF;
+        ecu.options = ecu.original.clone();
+        M749UsdPatcher.Inspection inspection = M749UsdPatcher.inspected(ecu.original, report(ecu.original, false, Target.I835));
+        M749UsdPatcher patcher = new M749UsdPatcher(ecu, 1, s -> {});
+        assertEquals(0, patcher.apply(directory, inspection, M749UsdPatcher.load()));
+        assertEquals(0, ecu.resetCount);
+        assertEquals(1, ecu.session);
+        assertArrayEquals(ecu.original, ecu.options);
+        byte[] sufficient = ecu.original.clone();
+        sufficient[16] = (byte) 0xFA;
+        sufficient[17] = 5;
+        assertThrows(IOException.class, () -> M749UsdPatcher.command(Target.I835, sufficient));
+    }
+
+    @Test void i835RejectsMixedProfilesAndWrongPartBeforeStaging() throws Exception {
+        Ecu ecu = i835();
+        byte[] page = ecu.original;
+        byte[] record = report(page, false, Target.I835);
+        for (int[] field : new int[][]{{9, 0x05FA}, {11, 0xD7B6B894}, {14, 0xB167C266}}) {
+            byte[] mixed = record.clone();
+            setWord(mixed, field[0], field[1]);
+            assertThrows(IOException.class, () -> M749UsdPatcher.inspected(page, mixed));
+        }
+        assertThrows(IOException.class, () -> M749UsdPatcher.command(Target.I835, snapshot()));
+        assertThrows(IOException.class, () -> M749UsdPatcher.command(Target.I862, page));
+        M749UsdPatcher.Inspection inspection = M749UsdPatcher.inspected(page, record);
+        M749UsdPatcher patcher = new M749UsdPatcher(ecu, 1, s -> {});
+        ecu.part = "8450111648";
+        assertThrows(IOException.class, () -> patcher.inspect(directory, M749UsdPatcher.load()));
+        ecu.identity = "I862BA02_w2309v4";
+        assertThrows(IOException.class, () -> patcher.apply(directory, inspection, M749UsdPatcher.load()));
+        assertTrue(ecu.requests.stream().allMatch(q -> q[0] == 0x22));
+        assertFalse(Files.exists(directory.resolve(M749UsdPatcher.ATTEMPT_FILE)));
+        ecu.session = 2;
+        ecu.setLoader(M749TargetProfile.I865);
+        IOException failure = assertThrows(IOException.class, () -> patcher.verify(directory, inspection));
+        assertTrue(failure.getMessage().contains("Wrong loader"));
+    }
+
     @Test void wrongApplicationAndResidentLoaderStopBeforeRamUpload() throws Exception {
         for (boolean loader : new boolean[]{false, true}) {
             Ecu ecu = new Ecu(); if (loader) ecu.session = 2; else ecu.identity = "I865LB52";
@@ -253,7 +345,8 @@ class M749UsdPatcherTest {
             if (fault == 2) {
                 byte[] bad = report(ecu.original, true); setWord(bad, 6, 123); ecu.put(M749BootDiagnostic.ADDRESS, bad);
             }
-            assertThrows(IOException.class, () -> new M749UsdPatcher(ecu, 1, s -> {}).verify(directory, ecu.original));
+            M749UsdPatcher.Inspection inspection = M749UsdPatcher.inspected(ecu.original, report(ecu.original, false));
+            assertThrows(IOException.class, () -> new M749UsdPatcher(ecu, 1, s -> {}).verify(directory, inspection));
             assertFalse(Files.exists(directory.resolve("verification.bin")));
             assertTrue(ecu.requests.stream().allMatch(q -> q[0] == 0x22 || q[0] == 0x27 || q[0] == 0x31 && (q[2] & 255) == 0xFF));
         }
@@ -280,7 +373,7 @@ class M749UsdPatcherTest {
         Ecu ecu = new Ecu(); Path dir = directory.resolve("wire"); ecu.output = dir;
         assertEquals(0, M749UsdPatchCli.execute(new String[]{"--inspect-usd", dir.toString(), "--socketcan", "can0", "--tx-gap", "0"},
                 o -> new M749ReadFlashCliTest.WireEcu(ecu), s -> {}));
-        assertArrayEquals(ecu.original, M749UsdPatcher.readInspection(dir));
+        assertArrayEquals(ecu.original, M749UsdPatcher.readInspection(dir).snapshot);
         assertFalse(Files.exists(dir.resolve(M749UsdPatcher.ATTEMPT_FILE)));
     }
 
